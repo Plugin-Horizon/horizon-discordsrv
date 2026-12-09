@@ -33,7 +33,7 @@ use mod_api::{
     Command, CommandArgumentValue, CommandSource, ConsoleCommandEvent, ConsoleLineEvent, Config, ConfigKind, Flow, Hooks, HostSide,
     NodeDefault, PermissionGatherNodesEvent, PermissionLevel, PermissionNode, PermissionValueType,
     BanChangedEvent, BanListKind, ModServiceCallEvent, PermissionGroupsChangedEvent, PlayerAdvancementDoneEvent, PlayerCommandEvent, PlayerDeathMessageEvent, PlayerLoggedInEvent,
-    PlayerLoggedOutEvent, PlayerLoginEvent, Identifier, RegisterNodeCommandsEvent, RegisterConfigsEvent,
+    PlayerLeavingEvent, PlayerLoggedOutEvent, PlayerLoginEvent, Identifier, RegisterNodeCommandsEvent, RegisterConfigsEvent,
     RunModCommandEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerStoppingEvent, ServerTickEvent,
     ServerTickPhase, Text,
 };
@@ -76,10 +76,27 @@ const USAGES: [(&str, u8, &str); 20] = [
     (" <sub:word> [args:text]", 0, "discordsrv.discord"),
 ];
 
+impl Mod {
+    /// Record whether `uuid` holds `discordsrv.silentquit` right now; the latest answer wins.
+    fn note_silent_quit(&self, uuid: u128, held: bool) {
+        let mut set = lock_set(&self.silent_quit);
+        if held {
+            set.insert(uuid);
+        } else {
+            set.remove(&uuid);
+        }
+    }
+
+    /// Whether the quit of `uuid` is silent; consumes the stored answer.
+    fn take_silent_quit(&self, uuid: u128) -> bool {
+        lock_set(&self.silent_quit).remove(&uuid)
+    }
+}
+
 #[derive(Default)]
 struct Mod {
-    /// Players who held `discordsrv.silentquit` when they joined: the node is asked at login,
-    /// because the player is already gone from the server when the quit hook runs.
+    /// Players who held `discordsrv.silentquit` at their latest answer: asked at login (fallback) and
+    /// again in `player_leaving`, while the player is still listed; `player_logged_out` consumes it.
     silent_quit: Mutex<BTreeSet<u128>>,
     /// Ticks seen, to sample the players' positions every `Tick speed` ticks for the voice module.
     voice_ticks: std::sync::atomic::AtomicU64,
@@ -735,9 +752,9 @@ impl Hooks for Mod {
         let message = vanilla_line("multiplayer.player.joined", &event.name).unwrap_or_default();
         // discordsrv.silentjoin, default nobody in DiscordSRV's plugin.yml.
         let silent = has_node(&mut *host, event.player, "discordsrv.silentjoin", NOBODY);
-        if has_node(&mut *host, event.player, "discordsrv.silentquit", NOBODY) {
-            lock_set(&self.silent_quit).insert(event.player);
-        }
+        // Only a fallback: `player_leaving` asks again at quit time, as the original does.
+        let held = has_node(&mut *host, event.player, "discordsrv.silentquit", NOBODY);
+        self.note_silent_quit(event.player, held);
         bridge::minecraft_unban_on_join(event.player);
         // A vanish mod hides them: no join message (PlayerJoinLeaveListener), and no quit message later.
         let vanished = bridge::hook_enabled("SuperVanish")
@@ -750,14 +767,25 @@ impl Hooks for Mod {
         alert(host, bridge::alerts::Kind::Join, Some(event.player), &message, false);
     }
 
+    /// `PlayerQuitEvent` point (PlayerJoinLeaveListener asks `discordsrv.silentquit` at quit time): the
+    /// player is still listed here, so the permission answer is current. It replaces the login answer.
+    fn player_leaving(&self, host: &mut dyn ServerHost, event: &mut PlayerLeavingEvent<'_>) {
+        if is_fake(&*host, event.player) {
+            return;
+        }
+        let held = has_node(&mut *host, event.player, "discordsrv.silentquit", NOBODY);
+        self.note_silent_quit(event.player, held);
+    }
+
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         cmdkit::left(&event.name);
         if bridge::fake_left(event.player) {
             return;
         }
         let message = vanilla_line("multiplayer.player.left", &event.name).unwrap_or_default();
-        // discordsrv.silentquit, default nobody: the answer from login (the player is already gone here).
-        let silent = lock_set(&self.silent_quit).remove(&event.player);
+        // discordsrv.silentquit, default nobody: the answer `player_leaving` stored (login's answer when
+        // that hook was not heard, e.g. a transfer); the player is already gone here.
+        let silent = self.take_silent_quit(event.player);
         let vanished = lock_set(&self.vanished_join).remove(&event.player) || bridge::is_vanished(event.player);
         if !vanished {
             bridge::player_leave(event.player, &event.name, &message, silent);
@@ -963,6 +991,23 @@ mod tree_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silentquit_revoked_while_online_is_not_silent_at_quit() {
+        let m = Mod::default();
+        m.note_silent_quit(7, true); // login: held
+        m.note_silent_quit(7, false); // player_leaving: revoked in the meantime
+        assert!(!m.take_silent_quit(7));
+    }
+
+    #[test]
+    fn a_silentquit_granted_while_online_is_silent_at_quit() {
+        let m = Mod::default();
+        m.note_silent_quit(7, false); // login: not held
+        m.note_silent_quit(7, true); // player_leaving: granted in the meantime
+        assert!(m.take_silent_quit(7));
+        assert!(!m.take_silent_quit(7), "consumed");
+    }
 
     #[test]
     fn known_death_keys_have_vanilla_english_lines() {
