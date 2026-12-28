@@ -49,7 +49,7 @@ pub use crate::discordsrv_bridge::{
 const ID: &str = "discordsrv";
 /// Relative to the server's `config/` folder.
 const CONFIG_FILE: &str = "discordsrv/config.toml";
-const GAME_VERSION: &str = "26.3";
+const GAME_VERSION: &str = "26.4.1";
 
 const USAGES: [(&str, u8, &str); 20] = [
     ("", 0, "discordsrv.discord"),
