@@ -9,6 +9,6 @@ capabilities = ["registries"]
 
 [native]
 # Development build of arismoko/horizon main plus mod API additions (see README).
-game = "26.3"
+game = "26.4.1"
 horizon = "5ef7734fdd854add5efd6817178be3c988d8d050"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

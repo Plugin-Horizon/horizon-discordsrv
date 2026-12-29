@@ -49,7 +49,7 @@ pub use crate::discordsrv_bridge::{
 const ID: &str = "discordsrv";
 /// Relative to the server's `config/` folder.
 const CONFIG_FILE: &str = "discordsrv/config.toml";
-const GAME_VERSION: &str = "26.3";
+const GAME_VERSION: &str = "26.4.1";
 
 const USAGES: [(&str, u8, &str); 20] = [
     ("", 0, "discordsrv.discord"),
@@ -796,7 +796,7 @@ impl Hooks for Mod {
     /// The death message the game built (killer, weapon and all), as DiscordSRV's
     /// `PlayerDeathEvent#getDeathMessage`: a death without a message (none shown) is not announced.
     fn player_death_message(&self, host: &mut dyn ServerHost, event: &mut PlayerDeathMessageEvent<'_>) {
-        if bridge::is_fake(event.player) {
+        if bridge::is_fake(event.player.uuid()) {
             return;
         }
         let Some(text) = event.message.as_ref() else {
@@ -809,18 +809,18 @@ impl Hooks for Mod {
         if message.trim().is_empty() {
             return;
         }
-        let live = host.player(event.player).and_then(|p| {
+        let live = host.player(event.player.uuid()).and_then(|p| {
             let name = p.name(&*host)?;
             let dimension = p.dimension(&*host)?.to_string();
             Some((name, dimension))
         });
         let known =
-            live.or_else(|| bridge::known_player(event.player).map(|p| (p.name, p.dimension)));
+            live.or_else(|| bridge::known_player(event.player.uuid()).map(|p| (p.name, p.dimension)));
         let Some((name, dimension)) = known else {
             return;
         };
-        bridge::player_death(event.player, &name, &dimension, &message);
-        alert(host, bridge::alerts::Kind::Death, Some(event.player), &message, false);
+        bridge::player_death(event.player.uuid(), &name, &dimension, &message);
+        alert(host, bridge::alerts::Kind::Death, Some(event.player.uuid()), &message, false);
     }
 
     /// `BanSynchronizationMinecraftToDiscord`: a player ban bans the linked Discord account.
